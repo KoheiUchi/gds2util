@@ -12,6 +12,7 @@ python3 gdshand.py control.txt
 - 数値: UNIT/PRECISION は実寸（秒）単位（例 `1e-6` = µm）。`ORIGIN` / `MOVE` の
   移動距離は **µm 単位**（負値可）。いずれも `int()` / `float()` で解釈できる
   任意の表記を許容する。
+- レイヤ番号／データタイプ番号（`LAYERCOPY` / `LAYERMOVE` / `LAYERREMOVE`）は 0 以上の整数。
 
 ---
 
@@ -23,7 +24,7 @@ python3 gdshand.py control.txt
 | 空行 | 無視する。 |
 | コメント | `#` 以降の文字を無視する。**行末コメントも可**（例: `INPUT a.gds ALL  # 全取り出し`）。 |
 | トークン区切り | 1 個以上の空白文字（スペース／タブ）。 |
-| ディレクティブ | 各行の先頭トークン（`INPUT` / `RENAME` / `COPY` / `ORIGIN` / `MOVE` / `OUTPUT` / `LIST`）。**大文字・小文字を区別しない**。 |
+| ディレクティブ | 各行の先頭トークン（`INPUT` / `RENAME` / `COPY` / `ORIGIN` / `MOVE` / `LAYERCOPY` / `LAYERMOVE` / `LAYERREMOVE` / `OUTPUT` / `LIST` / `TEXTINFO`）。**大文字・小文字を区別しない**。 |
 
 ### 行の構造
 
@@ -195,10 +196,44 @@ COPY  <cell>  [<new_name>]  [FLIP=X|Y|XY]  [FROM=<gdsfile>]
 > `COPY` で追加した CELL は、後続の `COPY` / `ORIGIN` / `MOVE` および自動採番からも
 > 見える。`COPY TOP TOP_M` の後に `MOVE TOP_M ...` のように記述順で連鎖できる。
 
-> `COPY` / `ORIGIN` / `MOVE` は `INPUT`・`RENAME` の処理がすべて終わった **出力直前** に、
-> **記述順** で適用する。したがって対象セル名は **`RENAME` 後の最終名** で指定すること。
+> `COPY` / `ORIGIN` / `MOVE` / `LAYERCOPY` / `LAYERMOVE` / `LAYERREMOVE` は
+> `INPUT`・`RENAME` の処理がすべて終わった **出力直前** に、**記述順** で適用する。
+> したがって対象セル名は **`RENAME` 後の最終名** で指定すること。
 
-### 2.6 `OUTPUT` — 出力先
+### 2.6 `LAYERCOPY` / `LAYERMOVE` / `LAYERREMOVE` — レイヤ／データタイプ操作
+
+```
+LAYERCOPY    <cell_pattern>  <src_layer> <src_dtype>  <dst_layer> <dst_dtype>  [FROM=<gdsfile>]
+LAYERMOVE    <cell_pattern>  <src_layer> <src_dtype>  <dst_layer> <dst_dtype>  [FROM=<gdsfile>]
+LAYERREMOVE  <cell_pattern>  <layer> <dtype>                                   [FROM=<gdsfile>]
+```
+
+一致した CELL の直下要素について、レイヤ／データタイプを操作する。
+
+| ディレクティブ | 動作 |
+|---|---|
+| `LAYERCOPY` | `(src_layer, src_dtype)` 上の全要素を `(dst_layer, dst_dtype)` へ **複製** する（元の要素は残す）。 |
+| `LAYERMOVE` | `(src_layer, src_dtype)` 上の全要素を `(dst_layer, dst_dtype)` へ **変更** する（元の layer/dtype は残らない）。 |
+| `LAYERREMOVE` | `(layer, dtype)` 上の全要素を **削除** する。 |
+
+| 引数 | 種別 | 内容 |
+|---|---|---|
+| `<cell_pattern>` | 位置引数（必須） | 対象 CELL。`ALL` ／ 正規表現（`re.fullmatch`）／ CELL 名の完全一致。`INPUT` と同じ書式。 |
+| `<src_layer> <src_dtype>` | 位置引数（必須） | 元のレイヤ番号・データタイプ（0 以上の整数）。`LAYERREMOVE` では削除対象の `<layer> <dtype>`。 |
+| `<dst_layer> <dst_dtype>` | 位置引数（`LAYERCOPY` / `LAYERMOVE` で必須） | 変更先のレイヤ番号・データタイプ。 |
+| `FROM` | オプション | 対象を 1 つの入力ファイル由来の CELL に限定する。値は `INPUT` に書いたパスと同一文字列。 |
+
+- **対象要素**: ポリゴン・パス・ラベル。**ラベルは `texttype` を dtype とみなして一致判定する**（例: `LAYERREMOVE ALL 5 0` はレイヤ 5・texttype 0 のラベルも削除する）。
+- 操作は **各一致 CELL の直下要素にのみ作用し、下位 CELL には波及しない**。下位も対象にしたい場合は `<cell_pattern>` で下位 CELL も一致させる（例: `ALL`）。
+- 単一サブパスのパスはパスのまま複製し、複数サブパスのパス（GDS 読込では通常生じない）は `LAYERCOPY` 時に一致サブパスを多角形化してフォールバックする。
+- 処理した CELL 数・要素数の要約を標準エラー出力へ表示する。
+- `<cell_pattern>` に一致する CELL が無い（または `FROM` で全て除外される）場合は Warning を出す（その操作は無視）。一致した CELL に元レイヤの要素が無い場合は Warning ではなく 0 要素として報告する。
+
+> `COPY` / `ORIGIN` / `MOVE` と同様、これらも **出力直前** に **記述順** で適用する。
+> 対象セル名は **`RENAME` 後の最終名** で指定すること。`COPY` で追加した CELL も
+> 後続のレイヤ操作の対象にできる。
+
+### 2.7 `OUTPUT` — 出力先
 
 ```
 OUTPUT  <gdsfile>  [UNIT=u]  [PRECISION=p]
@@ -212,7 +247,7 @@ OUTPUT  <gdsfile>  [UNIT=u]  [PRECISION=p]
 | `UNIT` | オプション | 出力の単位（秒）。省略時は **最初の入力ファイル**の値を継承。 |
 | `PRECISION` | オプション | 出力の精度（秒）。省略時は同上。 |
 
-### 2.7 `LIST` — CELL 名の一覧表示（確認用）
+### 2.8 `LIST` — CELL 名の一覧表示（確認用）
 
 ```
 LIST  <gdsfile>  <cell_pattern>
@@ -239,6 +274,68 @@ LIST  <gdsfile>  <cell_pattern>
 - `LIST` だけのコントロールファイルも有効（その場合 **`OUTPUT` は不要**）。
 - 一致が 0 件でもエラーにはせず、標準出力は空、件数のみ標準エラーへ出す。
 
+### 2.9 `TEXTINFO` — TEXT（ラベル）情報の表示（確認用）
+
+```
+TEXTINFO  <gdsfile>  <cell_pattern>
+```
+
+指定した GDSII のうち `<cell_pattern>` に一致する CELL が持つ **TEXT（ラベル）**
+の情報を **標準出力** へ表示する確認用ディレクティブ。
+**出力 GDS には影響しない**（取り出し・マージとは独立）。
+
+| 引数 | 種別 | 内容 |
+|---|---|---|
+| `<gdsfile>` | 位置引数（必須） | 表示する GDSII ファイルのパス。 |
+| `<cell_pattern>` | 位置引数（必須） | 対象 CELL の指定（`LIST` / `INPUT` と同じ）。`ALL` または正規表現の完全一致（`re.fullmatch`）。 |
+
+- 対象は各 CELL の **直下の TEXT のみ**で、**下位 CELL には波及しない**
+  （`LAYERCOPY` 等と同じ規則。下位も見たい場合はパターンで下位 CELL も一致させる）。
+- **1 行 1 TEXT** で、**タブ区切り**の次の項目を標準出力へ出す。
+  CELL は名前順（ソート済み）、同一 CELL 内の TEXT は **GDS 内の記述順**。
+
+| 列 | 内容 |
+|---|---|
+| `CELL` | その TEXT を持つ CELL 名。 |
+| `TEXT` | 文字列そのもの。 |
+| `LAYER/TEXTTYPE` | レイヤ番号 / テキストタイプ番号（`48/0` の形式）。 |
+| `X_um` / `Y_um` | 配置座標（**µm**、小数 4 桁）。ファイルの `UNIT` から換算する。 |
+| `ROT_deg` | 回転角（**度**）。 |
+| `MAG` | 倍率（文字サイズの拡大率）。下記参照。 |
+| `XREF` | X 反転（`1` = 反転あり / `0` = なし）。下記参照。 |
+| `ANCHOR` | アンカー位置（`o` / `n` / `s` / `e` / `w` / `nw` / `sw` / `ne` / `se`）。下記参照。 |
+
+#### `MAG` / `XREF` / `ANCHOR`（文字の描かれ方）
+
+いずれも GDSII の TEXT 要素が持つ「文字の描かれ方」の属性で、位置・レイヤ以外の情報。
+
+| 列 | GDSII レコード | 内容 |
+|---|---|---|
+| `MAG` | `MAG` | **倍率**（文字サイズの拡大率）。GDSII の TEXT は文字高さを直接持たず、表示サイズはビューアの基準サイズ × `MAG` で決まる。指定が無い TEXT は `1`。 |
+| `XREF` | `STRANS` の反転ビット | **X 反転**（x_reflection）。`1` は Y 座標を反転（`y -> -y`）＝上下反転した鏡文字、`0` は反転なし。 |
+| `ANCHOR` | `PRESENTATION` の justification | **アンカー位置**。テキスト外接枠の **どの点が `X_um` / `Y_um` の座標に一致するか**。GDSII の水平（左／中央／右）＋垂直（上／中央／下）の揃え指定を方位で表したもの。 |
+
+`ANCHOR` の読み方（座標に一致する点と、文字が伸びる向き）:
+
+| 値 | 座標に一致する点 | 文字が伸びる向き |
+|---|---|---|
+| `o` | 中心 | 上下左右へ均等 |
+| `w` / `e` | 左端中央 / 右端中央 | 右へ / 左へ |
+| `s` / `n` | 下端中央 / 上端中央 | 上へ / 下へ |
+| `sw` / `se` / `nw` / `ne` | 各コーナー | その対角方向へ |
+
+- `XREF` / `ROT_deg` / `MAG` の適用順は GDSII の `STRANS` の規定どおり
+  **X 反転 → 倍率 → 回転**（`EXPAND` による階層展開時の座標変換も同じ順序で扱う）。
+- 例: `INV_X1	A	48/0	5.5000	27.5000	0	1	0	w` は
+  「座標 (5.5, 27.5) がテキストの左端中央、等倍・回転なし・反転なしで
+  右向きに `A` と描かれる」という意味。
+
+- 見出し行と件数は **標準エラー出力** へ出す（`LIST` と同じ理由。標準出力は
+  データ行だけなのでパイプ・リダイレクトで加工しやすい）。
+- `TEXTINFO` だけのコントロールファイルも有効（その場合 **`OUTPUT` は不要**）。
+- 一致が 0 件、または TEXT が 1 つも無い場合もエラーにはしない
+  （標準出力は空、件数のみ標準エラーへ出す）。
+
 ---
 
 ## 3. CELL 名の衝突（同名 CELL の取り出し）
@@ -255,8 +352,9 @@ LIST  <gdsfile>  <cell_pattern>
 
 ## 4. その他の規則
 
-- `INPUT` も `LIST` も 1 つも無い場合はエラー（実行する操作が無い）。
-- `INPUT` がある場合は `OUTPUT` が必須。`LIST` だけのときは `OUTPUT` 不要。
+- `INPUT` も `LIST` も `TEXTINFO` も 1 つも無い場合はエラー（実行する操作が無い）。
+- `INPUT` がある場合は `OUTPUT` が必須。`LIST` / `TEXTINFO` だけのときは `OUTPUT` 不要。
+- `LIST` / `TEXTINFO` は**記述順**に処理し、その後に取り出し・マージ・出力を行う。
 - 入力ファイル間で UNIT / PRECISION が異なる場合は Warning を出す
   （座標値の換算は行わない。`OUTPUT` の `UNIT` / `PRECISION` が優先）。
 - 未知のディレクティブはエラー（行番号付きで報告）。
@@ -265,12 +363,12 @@ LIST  <gdsfile>  <cell_pattern>
 
 ```
 INPUT（取り出し・展開） → RENAME（ファイル単位） → 同名衝突解決（後勝ち）
-  → COPY / ORIGIN / MOVE（記述順・出力直前） → 出力
+  → COPY / ORIGIN / MOVE / LAYERCOPY / LAYERMOVE / LAYERREMOVE（記述順・出力直前） → 出力
 ```
 
-`COPY` / `ORIGIN` / `MOVE` は衝突解決の後に効くため、対象セル名は `RENAME` 後の
-最終名で指定する。これらは記述順に適用され、`COPY` で追加した CELL も後続の操作から
-参照できる。
+これらの出力直前操作は衝突解決の後に効くため、対象セル名は `RENAME` 後の
+最終名で指定する。記述順に適用され、`COPY` で追加した CELL も後続の操作から
+参照（またはレイヤ操作の対象に）できる。
 
 ---
 
@@ -298,19 +396,25 @@ OUTPUT merged.gds
 
 ```
 file        ::= line*
-line        ::= blank | comment | input | rename | copy | origin | move | output | list
+line        ::= blank | comment | input | rename | copy | origin | move
+              | layercopy | layermove | layerremove | output | list | textinfo
 input       ::= "INPUT"  gdsfile  cell_pattern  option*
 rename      ::= "RENAME" old_name new_name option*   # FROM=gdsfile で対象限定
 copy        ::= "COPY"   cell [new_name] option*     # FLIP=X|Y|XY / FROM=gdsfile
 origin      ::= "ORIGIN" cell dx_um dy_um option*    # FROM=gdsfile で対象限定
 move        ::= "MOVE"   cell dx_um dy_um option*    # FROM=gdsfile で対象限定
+layercopy   ::= "LAYERCOPY"   cell_pattern src_layer src_dtype dst_layer dst_dtype option*  # FROM=gdsfile
+layermove   ::= "LAYERMOVE"   cell_pattern src_layer src_dtype dst_layer dst_dtype option*  # FROM=gdsfile
+layerremove ::= "LAYERREMOVE" cell_pattern layer dtype option*                              # FROM=gdsfile
 output      ::= "OUTPUT" gdsfile  option*
 list        ::= "LIST"   gdsfile  cell_pattern       # CELL 名を標準出力へ表示
+textinfo    ::= "TEXTINFO" gdsfile cell_pattern      # TEXT 情報を標準出力へ表示
 option      ::= KEY "=" VALUE
 cell_pattern::= "ALL" | regex          # regex は re.fullmatch
 cell        ::= CELL 名（完全一致）
 new_name    ::= CELL 名（省略時は cell__n を自動採番）
 dx_um, dy_um::= 移動距離（µm、float、負値可）
+layer, dtype::= レイヤ番号／データタイプ（0 以上の整数。ラベルは texttype を dtype とみなす）
 gdsfile     ::= ファイルパス（空白を含まない）
 comment     ::= "#" 任意の文字...      # 行頭・行末いずれも可
 ```
@@ -448,7 +552,42 @@ COPY   INV_X1  INV_X1_MY  FLIP=Y
 OUTPUT flipped.gds
 ```
 
-### 7.13 出力の単位・精度を指定（`UNIT` / `PRECISION`）
+### 7.13 レイヤの複製（`LAYERCOPY`）
+
+全 CELL のレイヤ `1/0` 上の全要素を `5/0` へ複製する（元の `1/0` は残す）。
+ポリゴン・パス・ラベル（ラベルは texttype で一致）がすべて複製される。
+
+```text
+INPUT     TR-1um_STDCELL.gds  ALL
+LAYERCOPY ALL  1 0  5 0
+OUTPUT    layer_copied.gds
+```
+
+### 7.14 レイヤの変更（`LAYERMOVE`）
+
+`INV_` で始まる CELL に限り、レイヤ `10/0` 上の全要素を `10/2` へ変更する
+（元の `10/0` は残らない）。下位 CELL は一致しない限り対象にならない。
+
+```text
+INPUT     TR-1um_STDCELL.gds  ALL
+LAYERMOVE INV_.*  10 0  10 2
+OUTPUT    layer_moved.gds
+```
+
+### 7.15 レイヤの削除（`LAYERREMOVE`）
+
+全 CELL からダミーレイヤ `99/0` 上の全要素を削除する。`FROM=` で対象を
+1 つの入力ファイルに限定できる。
+
+```text
+INPUT       TR-1um_STDCELL.gds  ALL
+INPUT       INV_X1.gds          ALL
+# 標準ライブラリ由来の CELL からだけ 99/0 を削除する
+LAYERREMOVE ALL  99 0  FROM=TR-1um_STDCELL.gds
+OUTPUT      layer_removed.gds
+```
+
+### 7.16 出力の単位・精度を指定（`UNIT` / `PRECISION`）
 
 省略時は最初の入力ファイルの値を継承する。明示する場合は次のように書く。
 
@@ -457,7 +596,7 @@ INPUT  TR-1um_STDCELL.gds  INV_X1
 OUTPUT out.gds  UNIT=1e-6  PRECISION=1e-9
 ```
 
-### 7.14 全機能を組み合わせた例
+### 7.17 全機能を組み合わせた例
 
 ```text
 # 取り出し（正規表現）＋ 階層展開
@@ -477,11 +616,15 @@ ORIGIN INV_X1_STD  1.5  0
 # 取り出した INV_X.* の TOP セルのレイアウト全体を移動
 MOVE   INV_X4      0    -5
 
+# 全 CELL のレイヤ 1/0 を 5/0 へ複製し、ダミーレイヤ 99/0 を削除
+LAYERCOPY   ALL  1 0  5 0
+LAYERREMOVE ALL  99 0
+
 # 出力
 OUTPUT merged.gds  UNIT=1e-6  PRECISION=1e-9
 ```
 
-### 7.15 CELL 名の一覧表示（`LIST`）
+### 7.18 CELL 名の一覧表示（`LIST`）
 
 GDSII に含まれる CELL 名を確認する。`OUTPUT` は不要。
 
@@ -499,3 +642,36 @@ CELL 名は標準出力へ 1 行 1 名で出る。ファイルへ保存・パイ
 python3 gdshand.py list.txt > cells.txt      # CELL 名だけを保存
 python3 gdshand.py list.txt 2>/dev/null | wc -l   # 件数を数える
 ```
+
+### 7.19 TEXT 情報の表示（`TEXTINFO`）
+
+CELL が持つ TEXT（ラベル）の文字列・レイヤ・座標を確認する。`OUTPUT` は不要。
+
+```text
+# INV_X1 の TEXT を確認
+TEXTINFO TR-1um_STDCELL.gds INV_X1
+# INV_ で始まる全 CELL の TEXT を確認
+TEXTINFO TR-1um_STDCELL.gds INV_.*
+# ファイル内の全 CELL の TEXT を確認
+TEXTINFO TR-1um_STDCELL.gds ALL
+```
+
+出力例（タブ区切り。見出しと件数は標準エラーへ出る）:
+
+```text
+INV_X1	A	48/0	5.5000	27.5000	0	1	0	w
+INV_X1	vdd	48/0	0.0000	55.0000	0	1	0	w
+INV_X1	gnd	48/0	0.0000	0.0000	0	1	0	w
+INV_X1	Y	48/0	11.0000	33.0000	0	1	0	w
+```
+
+データ行だけが標準出力へ出るので、そのまま加工できる。
+
+```sh
+python3 gdshand.py textinfo.txt > texts.tsv        # TSV として保存
+python3 gdshand.py textinfo.txt 2>/dev/null | cut -f2 | sort -u   # 文字列だけ一覧
+```
+
+`TEXTINFO` は対象 CELL の**直下**の TEXT だけを表示する。下位 CELL の TEXT も
+見たい場合は `ALL` などパターンで下位 CELL も一致させる（あるいは
+`INPUT ... EXPAND=ALL` で展開した GDS を出力し、それを `TEXTINFO` で見る）。

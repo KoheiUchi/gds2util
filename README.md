@@ -29,8 +29,13 @@ more GDSII files and combine them into a single GDSII. Supports:
   instance positions unchanged).
 - `MOVE` — move a cell's entire layout (parent references not compensated).
 - `COPY` — duplicate a cell, with optional flipping (`FLIP=X|Y|XY`) and auto-numbering.
+- `LAYERCOPY` / `LAYERMOVE` / `LAYERREMOVE` — copy, move, or remove all elements on a
+  `(layer, datatype)` within matching cells (`FROM=` scopes to one input file). Polygons,
+  paths, and labels are affected; only each cell's own elements, not lower-level cells.
 - `OUTPUT` — write the merged GDSII (with optional `UNIT` / `PRECISION`).
 - `LIST` — list cell names in a GDSII to stdout (for verification).
+- `TEXTINFO` — print tab-separated TEXT (label) info — cell, text, layer/texttype,
+  position, rotation, magnification, reflection, anchor — for matching cells to stdout.
 
 ```
 python3 gdshand.py control.txt

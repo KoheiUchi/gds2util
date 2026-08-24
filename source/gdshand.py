@@ -27,6 +27,19 @@
       LIST は出力 GDS には影響しない。LIST だけのコントロールファイルも可
       （その場合 OUTPUT は不要）。
 
+  TEXTINFO <gdsfile> <cell_pattern>
+      入力 GDSII <gdsfile> のうち <cell_pattern> に一致する CELL が
+      「直下に」持つ TEXT（ラベル）の情報を標準出力へ表示する。
+      <cell_pattern> の指定方法は LIST / INPUT と同じ（ALL または正規表現の
+      完全一致）。下位 CELL の TEXT は対象外なので、必要ならパターンで
+      下位 CELL も一致させる。
+      1 行 1 TEXT で、タブ区切りの次の項目を出力する:
+          CELL / TEXT / LAYER/TEXTTYPE / X(um) / Y(um) / 回転角(度)
+          / 倍率 / X 反転(0|1) / アンカー
+      見出し・件数などの付随情報は標準エラーへ出力する。
+      TEXTINFO は出力 GDS には影響しない。TEXTINFO だけのコントロール
+      ファイルも可（その場合 OUTPUT は不要）。
+
   INPUT <gdsfile> <cell_pattern> [EXPAND=ALL|N]
       入力 GDSII <gdsfile> から、正規表現 <cell_pattern> に
       「完全一致」する CELL を取り出す（re.fullmatch）。
@@ -75,12 +88,31 @@
       FLIP 省略時は反転しない。
       FROM=<gdsfile> 省略可（その入力ファイル由来の CELL に限定）。
 
+  LAYERCOPY <cell_pattern> <src_layer> <src_dtype> <dst_layer> <dst_dtype> [FROM=<gdsfile>]
+      <cell_pattern> に一致する CELL 内の (src_layer, src_dtype) 上の全要素を
+      (dst_layer, dst_dtype) へ複製する（元の要素はそのまま残す）。
+      <cell_pattern> はセル名・正規表現（re.fullmatch）・ALL（全 CELL）を指定できる。
+      対象はその CELL の直下要素のみで、下位 CELL には波及しない
+      （下位も対象にしたい場合はパターンで下位 CELL も一致させる）。
+      ポリゴン・パス・ラベルが対象。ラベルは texttype を dtype とみなす。
+      FROM=<gdsfile> 省略可（その入力ファイル由来の CELL に限定）。
+
+  LAYERMOVE <cell_pattern> <src_layer> <src_dtype> <dst_layer> <dst_dtype> [FROM=<gdsfile>]
+      <cell_pattern> に一致する CELL 内の (src_layer, src_dtype) 上の全要素を
+      (dst_layer, dst_dtype) へ変更する（元の layer/dtype は残らない）。
+      その他の仕様は LAYERCOPY と同じ。
+
+  LAYERREMOVE <cell_pattern> <layer> <dtype> [FROM=<gdsfile>]
+      <cell_pattern> に一致する CELL 内の (layer, dtype) 上の全要素を削除する。
+      その他の仕様は LAYERCOPY と同じ。
+
   OUTPUT <gdsfile> [UNIT=u] [PRECISION=p]
       出力 GDSII を 1 つ指定する。UNIT/PRECISION 省略時は
       最初の入力ファイルの値を引き継ぐ。
 
-COPY / ORIGIN / MOVE は INPUT・RENAME の処理がすべて終わった「出力直前」に、
-記述順で適用する。対象セル名は RENAME 後の最終名で指定すること。
+COPY / ORIGIN / MOVE / LAYERCOPY / LAYERMOVE / LAYERREMOVE は INPUT・RENAME の
+処理がすべて終わった「出力直前」に、記述順で適用する。対象セル名は RENAME 後の
+最終名で指定すること。
 
 記述例:
     # 標準セルライブラリから INV 系セルを階層保持で取り出す
@@ -95,6 +127,12 @@ COPY / ORIGIN / MOVE は INPUT・RENAME の処理がすべて終わった「出�
     ORIGIN INV_X1_STD  1.5  0
     # TOP のレイアウト全体を (-10, 20) um 動かす
     MOVE   TOP        -10   20
+    # 全 CELL のレイヤ 1/0 を 5/0 へ複製する
+    LAYERCOPY   ALL   1 0  5 0
+    # INV_ で始まる CELL のレイヤ 10/0 を 10/2 へ変更する
+    LAYERMOVE   INV_.*  10 0  10 2
+    # 全 CELL のダミー用レイヤ 99/0 を削除する
+    LAYERREMOVE ALL   99 0
     OUTPUT merged.gds
 """
 import sys
@@ -111,24 +149,32 @@ class ControlError(Exception):
 
 
 def parse_control(path):
-    """コントロールファイルを解析し (inputs, output, renames, ops, lists) を返す。
+    """コントロールファイルを解析し (inputs, output, renames, ops, queries) を返す。
 
     inputs  : [{'file', 'pattern', 'expand', 'lineno'}, ...]（記述順）
     output  : {'file', 'unit', 'precision', 'lineno'}（LIST のみの場合 None）
     renames : [{'old', 'new', 'file', 'lineno', 'applied'}, ...]（記述順）
-    ops     : 出力直前に記述順で適用する操作列（COPY / ORIGIN / MOVE）。
+    ops     : 出力直前に記述順で適用する操作列
+              （COPY / ORIGIN / MOVE / LAYERCOPY / LAYERMOVE / LAYERREMOVE）。
               共通キー: {'kind', 'directive', 'file', 'lineno', 'applied'}
-              kind='copy'           : {'src', 'dst'(None可), 'flip'(None/'X'/'Y'/'XY')}
-              kind='origin'/'layout': {'cell', 'dx', 'dy'}（dx,dy は um の float）
-    lists   : [{'file', 'pattern', 'lineno'}, ...]（記述順）CELL 名の一覧表示
+              kind='copy'            : {'src', 'dst'(None可), 'flip'(None/'X'/'Y'/'XY')}
+              kind='origin'/'layout' : {'cell', 'dx', 'dy'}（dx,dy は um の float）
+              kind='layercopy'/'layermove'/'layerremove':
+                  {'pattern', 'src'(=(layer,dtype)), 'dst'(=(layer,dtype)/削除は None)}
+    queries : [{'kind', 'directive', 'file', 'pattern', 'lineno'}, ...]（記述順）
+              出力 GDS に影響しない情報表示ディレクティブ。
+              kind='list'     : CELL 名の一覧表示（LIST）
+              kind='textinfo' : TEXT（ラベル）情報の表示（TEXTINFO）
     expand  : None（展開なし）/ 'ALL' / int（階層数）
     kind    : 'copy'（複製）/ 'origin'（原点移動・親参照を補正）/ 'layout'（補正なし）
+              / 'layercopy'（レイヤ複製）/ 'layermove'（レイヤ変更）
+              / 'layerremove'（レイヤ削除）
     """
     inputs = []
     output = None
     renames = []
     ops = []
-    lists = []
+    queries = []
 
     try:
         f = open(path)
@@ -151,11 +197,14 @@ def parse_control(path):
                 else:
                     positional.append(t)
 
-            if directive == "LIST":
+            if directive in ("LIST", "TEXTINFO"):
                 if len(positional) < 2:
                     raise ControlError(
-                        f"{path}:{lineno}: LIST は <gdsfile> <cell_pattern> が必要です")
-                lists.append({
+                        f"{path}:{lineno}: {directive} は <gdsfile> <cell_pattern> "
+                        f"が必要です")
+                queries.append({
+                    "kind": "list" if directive == "LIST" else "textinfo",
+                    "directive": directive,
                     "file": positional[0],
                     "pattern": positional[1],
                     "lineno": lineno,
@@ -198,6 +247,39 @@ def parse_control(path):
                     "lineno": lineno,
                     "applied": False,
                 })
+            elif directive in ("LAYERCOPY", "LAYERMOVE"):
+                if len(positional) < 5:
+                    raise ControlError(
+                        f"{path}:{lineno}: {directive} は <cell_pattern> "
+                        f"<src_layer> <src_dtype> <dst_layer> <dst_dtype> が必要です")
+                ops.append({
+                    "kind": "layercopy" if directive == "LAYERCOPY" else "layermove",
+                    "directive": directive,
+                    "pattern": positional[0],
+                    "src": (_parse_layer(positional[1], "src_layer", path, lineno),
+                            _parse_layer(positional[2], "src_dtype", path, lineno)),
+                    "dst": (_parse_layer(positional[3], "dst_layer", path, lineno),
+                            _parse_layer(positional[4], "dst_dtype", path, lineno)),
+                    "file": options.get("FROM"),
+                    "lineno": lineno,
+                    "applied": False,
+                })
+            elif directive == "LAYERREMOVE":
+                if len(positional) < 3:
+                    raise ControlError(
+                        f"{path}:{lineno}: LAYERREMOVE は <cell_pattern> "
+                        f"<layer> <dtype> が必要です")
+                ops.append({
+                    "kind": "layerremove",
+                    "directive": "LAYERREMOVE",
+                    "pattern": positional[0],
+                    "src": (_parse_layer(positional[1], "layer", path, lineno),
+                            _parse_layer(positional[2], "dtype", path, lineno)),
+                    "dst": None,
+                    "file": options.get("FROM"),
+                    "lineno": lineno,
+                    "applied": False,
+                })
             elif directive in ("ORIGIN", "MOVE"):
                 if len(positional) < 3:
                     raise ControlError(
@@ -228,12 +310,13 @@ def parse_control(path):
                 # 未知ディレクティブはエラー。機能追加はここに分岐を足す。
                 raise ControlError(f"{path}:{lineno}: 未知のディレクティブ {directive!r}")
 
-    if not inputs and not lists:
-        raise ControlError(f"{path}: 実行する操作がありません（INPUT も LIST もありません）")
-    # INPUT があるなら出力先が必要。LIST だけなら OUTPUT は不要。
+    if not inputs and not queries:
+        raise ControlError(
+            f"{path}: 実行する操作がありません（INPUT も LIST も TEXTINFO もありません）")
+    # INPUT があるなら出力先が必要。LIST / TEXTINFO だけなら OUTPUT は不要。
     if inputs and output is None:
         raise ControlError(f"{path}: OUTPUT がありません")
-    return inputs, output, renames, ops, lists
+    return inputs, output, renames, ops, queries
 
 
 def _parse_expand(value, path, lineno):
@@ -265,6 +348,17 @@ def _parse_um(value, name, path, lineno):
         return float(value)
     except ValueError:
         raise ControlError(f"{path}:{lineno}: {name} は数値(um)です: {value!r}")
+
+
+def _parse_layer(value, name, path, lineno):
+    """レイヤ番号／データタイプ番号を非負整数として返す。"""
+    try:
+        n = int(value)
+    except ValueError:
+        raise ControlError(f"{path}:{lineno}: {name} は整数です: {value!r}")
+    if n < 0:
+        raise ControlError(f"{path}:{lineno}: {name} は 0 以上の整数です: {value!r}")
+    return n
 
 
 def _parse_flip(value, path, lineno):
@@ -574,8 +668,128 @@ def _apply_move(out_cells, lib_units, op):
                            -op["dx"] * 1e-6 / punit, -op["dy"] * 1e-6 / punit)
 
 
+def _op_target(op):
+    """警告表示用に、その操作の対象を表す文字列を返す。"""
+    if op["kind"] == "copy":
+        return op["src"]
+    if op["kind"] in ("origin", "layout"):
+        return op["cell"]
+    return op["pattern"]  # layercopy / layermove / layerremove
+
+
+def _match_layer_targets(out_cells, pattern, from_file):
+    """cell_pattern（名前/正規表現/ALL）と FROM に一致する出力エントリを返す。"""
+    entries = []
+    for name in select_cell_names(list(out_cells.keys()), pattern):
+        entry = out_cells[name]
+        if from_file is not None and entry["file"] != from_file:
+            continue
+        entries.append(entry)
+    return entries
+
+
+def _count_layer_matches(cell, layer, dtype):
+    """cell の直下要素のうち (layer, dtype) に一致する要素数を返す。
+
+    ラベルは texttype を dtype とみなす。パスはサブパス単位で数える。
+    """
+    n = 0
+    for poly in cell.polygons:
+        if poly.layer == layer and poly.datatype == dtype:
+            n += 1
+    for lab in cell.labels:
+        if lab.layer == layer and lab.texttype == dtype:
+            n += 1
+    for path in cell.paths:
+        n += sum(1 for l, d in zip(path.layers, path.datatypes)
+                 if l == layer and d == dtype)
+    return n
+
+
+def _layer_copy(cell, src, dst):
+    """cell の直下要素のうち src=(layer,dtype) 上の要素を dst へ複製して追加する。
+
+    ラベルは texttype を dtype とみなす。パスは単一サブパスならパスのまま複製し、
+    複数サブパス（GDS 読込では通常生じない）なら一致サブパスを多角形化して複製する。
+    """
+    sl, sd = src
+    dl, dd = dst
+    new_elems = []
+    for poly in cell.polygons:
+        if poly.layer == sl and poly.datatype == sd:
+            p = poly.copy()
+            p.layer, p.datatype = dl, dd
+            new_elems.append(p)
+    for lab in cell.labels:
+        if lab.layer == sl and lab.texttype == sd:
+            q = lab.copy()
+            q.layer, q.texttype = dl, dd
+            new_elems.append(q)
+    for path in cell.paths:
+        matched = [i for i, (l, d) in enumerate(zip(path.layers, path.datatypes))
+                   if l == sl and d == sd]
+        if not matched:
+            continue
+        if path.num_paths == 1:
+            r = path.copy()
+            r.set_layers(dl)
+            r.set_datatypes(dd)
+            new_elems.append(r)
+        else:
+            for poly in path.to_polygons():
+                if poly.layer == sl and poly.datatype == sd:
+                    poly.layer, poly.datatype = dl, dd
+                    new_elems.append(poly)
+    for e in new_elems:
+        cell.add(e)
+
+
+def _layer_op_on_cell(cell, kind, src, dst):
+    """1 つの CELL に対しレイヤ操作を適用し、対象となった要素数を返す。"""
+    sl, sd = src
+    count = _count_layer_matches(cell, sl, sd)
+    if count == 0:
+        return 0
+    if kind == "layerremove":
+        cell.filter([(sl, sd)], remove=True)
+    elif kind == "layermove":
+        cell.remap({(sl, sd): dst})
+    else:  # layercopy
+        _layer_copy(cell, src, dst)
+    return count
+
+
+def _apply_layer(out_cells, op):
+    """LAYERCOPY / LAYERMOVE / LAYERREMOVE を適用する。
+
+    cell_pattern と FROM に一致する各 CELL の直下要素に対しレイヤ操作を行う
+    （下位 CELL には波及しない）。ラベルは texttype を dtype とみなす。
+    """
+    entries = _match_layer_targets(out_cells, op["pattern"], op["file"])
+    if not entries:
+        return
+    op["applied"] = True
+
+    sl, sd = op["src"]
+    ncell = nelem = 0
+    for entry in entries:
+        n = _layer_op_on_cell(entry["cell"], op["kind"], op["src"], op["dst"])
+        if n:
+            ncell += 1
+            nelem += n
+
+    if op["kind"] == "layerremove":
+        print(f"{op['directive']}: {sl}/{sd} を {ncell} CELL / {nelem} 要素から"
+              f"削除しました", file=sys.stderr)
+    else:
+        dl, dd = op["dst"]
+        verb = "複製" if op["kind"] == "layercopy" else "変更"
+        print(f"{op['directive']}: {sl}/{sd} -> {dl}/{dd} を {ncell} CELL / "
+              f"{nelem} 要素に{verb}しました", file=sys.stderr)
+
+
 def apply_ops(out_cells, lib_units, ops):
-    """出力 CELL 群に COPY / ORIGIN / MOVE を記述順で適用する。
+    """出力 CELL 群に COPY / ORIGIN / MOVE / LAYER* を記述順で適用する。
 
     out_cells : {name: {'cell', 'file'}}（参照は relink 済みであること）
     lib_units : {file: (unit, precision)}（um→ユーザ単位の換算に使う）
@@ -586,8 +800,10 @@ def apply_ops(out_cells, lib_units, ops):
     for op in ops:
         if op["kind"] == "copy":
             _apply_copy(out_cells, op)
-        else:
+        elif op["kind"] in ("origin", "layout"):
             _apply_move(out_cells, lib_units, op)
+        else:  # layercopy / layermove / layerremove
+            _apply_layer(out_cells, op)
 
 
 # ======================================================================
@@ -604,7 +820,66 @@ def select_cell_names(all_names, pattern):
     return [n for n in all_names if rx.fullmatch(n)]
 
 
-def run(inputs, output, renames, ops, lists):
+def _label_rows(cell, unit):
+    """cell の直下ラベルを表示用の値の組にして返す（GDS 内の記述順）。
+
+    座標はユーザ単位から um へ換算する（unit は m/ユーザ単位）。
+    回転角は度、X 反転は 0/1 で表す。
+    """
+    scale = unit * 1e6
+    rows = []
+    for lab in cell.labels:
+        rot = lab.rotation or 0.0
+        mag = 1.0 if lab.magnification is None else lab.magnification
+        rows.append((
+            cell.name,
+            lab.text,
+            f"{lab.layer}/{lab.texttype}",
+            f"{lab.origin[0] * scale:.4f}",
+            f"{lab.origin[1] * scale:.4f}",
+            f"{math.degrees(rot):g}",
+            f"{mag:g}",
+            "1" if lab.x_reflection else "0",
+            lab.anchor,
+        ))
+    return rows
+
+
+_TEXTINFO_HEADER = ("CELL", "TEXT", "LAYER/TEXTTYPE", "X_um", "Y_um",
+                    "ROT_deg", "MAG", "XREF", "ANCHOR")
+
+
+def show_textinfo(cells, unit, names):
+    """names の各 CELL の直下 TEXT 情報を標準出力へ表示し、件数を返す。
+
+    1 行 1 TEXT のタブ区切り。見出しは（パイプ処理を邪魔しないよう）標準エラーへ。
+    """
+    print("# " + "\t".join(_TEXTINFO_HEADER), file=sys.stderr)
+    ntext = 0
+    for name in names:
+        for row in _label_rows(cells[name], unit):
+            print("\t".join(row))
+            ntext += 1
+    return ntext
+
+
+def run_queries(queries, load, lib_units):
+    """LIST / TEXTINFO を記述順に処理する（出力 GDS には影響しない）。"""
+    for spec in queries:
+        cells = load(spec["file"])
+        names = sorted(select_cell_names(cells.keys(), spec["pattern"]))
+        if spec["kind"] == "list":
+            for n in names:
+                print(n)
+            print(f"{spec['file']}: パターン {spec['pattern']!r} に一致する CELL "
+                  f"{len(names)} 件", file=sys.stderr)
+        else:  # textinfo
+            ntext = show_textinfo(cells, lib_units[spec["file"]][0], names)
+            print(f"{spec['file']}: パターン {spec['pattern']!r} に一致する CELL "
+                  f"{len(names)} 件 / TEXT {ntext} 件", file=sys.stderr)
+
+
+def run(inputs, output, renames, ops, queries):
     lib_cache = {}            # file -> {name: Cell}
     lib_units = {}            # file -> (unit, precision)
     out_cells = {}            # name -> {'cell', 'file'}
@@ -620,16 +895,10 @@ def run(inputs, output, renames, ops, lists):
             lib_units[fname] = (lib.unit, lib.precision)
         return lib_cache[fname]
 
-    # LIST: 指定 GDS の CELL 名を標準出力へ表示する（出力 GDS には影響しない）
-    for spec in lists:
-        cells = load(spec["file"])
-        names = sorted(select_cell_names(cells.keys(), spec["pattern"]))
-        for n in names:
-            print(n)
-        print(f"{spec['file']}: パターン {spec['pattern']!r} に一致する CELL "
-              f"{len(names)} 件", file=sys.stderr)
+    # LIST / TEXTINFO: 指定 GDS の情報を標準出力へ表示する（出力 GDS には影響しない）
+    run_queries(queries, load, lib_units)
 
-    # LIST のみで INPUT が無ければここで終了（マージ・出力は行わない）
+    # 情報表示のみで INPUT が無ければここで終了（マージ・出力は行わない）
     if not inputs:
         return
 
@@ -677,7 +946,7 @@ def run(inputs, output, renames, ops, lists):
     apply_ops(out_cells, lib_units, ops)
     for op in ops:
         if not op["applied"]:
-            target = op["src"] if op["kind"] == "copy" else op["cell"]
+            target = _op_target(op)
             where = f"（FROM={op['file']}）" if op["file"] else ""
             print(f"Warning: {op['directive']} {target!r}{where}: 対象 CELL が "
                   f"見つからず適用されませんでした", file=sys.stderr)
@@ -706,8 +975,8 @@ def main(argv):
     if len(argv) != 2:
         sys.exit(__doc__)
     try:
-        inputs, output, renames, ops, lists = parse_control(argv[1])
-        run(inputs, output, renames, ops, lists)
+        inputs, output, renames, ops, queries = parse_control(argv[1])
+        run(inputs, output, renames, ops, queries)
     except ControlError as e:
         sys.exit(f"エラー: {e}")
 
